@@ -77,9 +77,8 @@ class MainWindow(QMainWindow):
 
         # shared controls
         self._controls.play_pause_clicked.connect(self._on_play_pause)
-        self._controls.seek_requested.connect(self._sync.seek_all)
 
-        # Ctrl+scroll zoom on either panel syncs the other (skip originator to avoid re-zooming)
+        # Ctrl+scroll zoom on either panel syncs the other (skip originator)
         self._left.zoom_changed.connect(
             lambda f: self._sync.set_zoom_all(f, skip_slot="left")
         )
@@ -87,13 +86,13 @@ class MainWindow(QMainWindow):
             lambda f: self._sync.set_zoom_all(f, skip_slot="right")
         )
 
-        # position → timeline (use left panel as primary clock; fall back to right)
-        self._left.player.positionChanged.connect(self._on_position)
-        self._right.player.positionChanged.connect(self._on_position_secondary)
-
-        # duration → controls (whichever loads first wins; both update if needed)
-        self._left.player.durationChanged.connect(self._controls.set_duration)
-        self._right.player.durationChanged.connect(self._controls.set_duration)
+        # Panel timeline seek → sync other linked panels (skip originator)
+        self._left.seek_requested.connect(
+            lambda ms: self._sync.seek_all(ms, skip_slot="left")
+        )
+        self._right.seek_requested.connect(
+            lambda ms: self._sync.seek_all(ms, skip_slot="right")
+        )
 
     # ── handlers ──────────────────────────────────────────────────────────────
     def _on_slot_changed(self, slot: str, path: str):
@@ -133,15 +132,6 @@ class MainWindow(QMainWindow):
             self._tray.add_video(path)
         # Override auto-assignment and force into the dropped slot
         self._vm.assign_to_slot(slot, path)
-
-    def _on_position(self, ms: int):
-        if self._left.is_playing():
-            self._controls.update_position(ms)
-
-    def _on_position_secondary(self, ms: int):
-        # Only use right panel's position if left has no video
-        if not self._left.has_video() and self._right.is_playing():
-            self._controls.update_position(ms)
 
     # ── window-level drag & drop ──────────────────────────────────────────────
     def dragEnterEvent(self, event: QDragEnterEvent):

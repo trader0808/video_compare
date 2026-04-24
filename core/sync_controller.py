@@ -34,9 +34,9 @@ class SyncController(QObject):
         if slot in self._panels:
             self._panels[slot].pause()
 
-    def seek_all(self, ms: int):
+    def seek_all(self, ms: int, skip_slot: str = None):
         for slot, panel in self._panels.items():
-            if self._linked[slot] and panel.has_video():
+            if slot != skip_slot and self._linked[slot] and panel.has_video():
                 panel.seek(ms)
 
     def set_zoom_all(self, factor: float, skip_slot: str = None):
