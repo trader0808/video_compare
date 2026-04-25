@@ -10,22 +10,34 @@ from PySide6.QtWidgets import (
 )
 
 _PLAY_BTN_LINKED = (
-    "QPushButton{background:#4a90d9;color:white;border:none;"
-    "border-radius:4px;padding:0 14px;font-size:12px;}"
-    "QPushButton:hover{background:#5aa0e9;}"
+    "QPushButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+    "stop:0 #5aa0e9,stop:1 #3a7bc8);color:white;border:none;"
+    "border-radius:19px;font-size:15px;}"
+    "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+    "stop:0 #6ab0f9,stop:1 #4a8bd8);}"
+    "QPushButton:pressed{background:#2a6ab8;}"
 )
 _PLAY_BTN_FREE = (
-    "QPushButton{background:#c07020;color:white;border:none;"
-    "border-radius:4px;padding:0 14px;font-size:12px;}"
-    "QPushButton:hover{background:#d08030;}"
+    "QPushButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+    "stop:0 #d08030,stop:1 #a06010);color:white;border:none;"
+    "border-radius:19px;font-size:15px;}"
+    "QPushButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+    "stop:0 #e09040,stop:1 #b07020);}"
 )
 _SLIDER_STYLE = """
-    QSlider::groove:horizontal { background:#444; height:4px; border-radius:2px; }
-    QSlider::handle:horizontal {
-        background:#4a90d9; width:12px; height:12px;
-        margin:-4px 0; border-radius:6px;
+    QSlider::groove:horizontal {
+        background: #2a2a2a; height: 3px; border-radius: 1px;
     }
-    QSlider::sub-page:horizontal { background:#4a90d9; border-radius:2px; }
+    QSlider::handle:horizontal {
+        background: #4a90d9; width: 13px; height: 13px;
+        margin: -5px 0; border-radius: 7px;
+        border: 2px solid #1a1a1a;
+    }
+    QSlider::sub-page:horizontal {
+        background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+            stop:0 #3a7bc8, stop:1 #5aa0e9);
+        border-radius: 1px;
+    }
 """
 
 _ZOOM_STEP = 1.15
@@ -33,22 +45,98 @@ _ZOOM_MIN  = 0.2
 _ZOOM_MAX  = 8.0
 
 
+class _DroppableVideoWidget(QVideoWidget):
+    """
+    QVideoWidget subclass that owns drag-drop, Ctrl+scroll zoom, and
+    Ctrl+drag pan. Subclassing (rather than using an event filter) ensures
+    these work even when QVideoWidget creates its own native HWND on Windows,
+    because Windows registers *this* widget's HWND as the IDropTarget and
+    Qt dispatches drag/mouse events to the overridden methods directly.
+    """
+
+    file_dropped = Signal(str)   # emits the file path
+
+    def __init__(self, panel: "VideoPanel"):
+        super().__init__(panel)
+        self._panel      = panel
+        self._panning    = False
+        self._pan_start  = None
+        self._pan_scroll = (0, 0)
+        self.setAcceptDrops(True)
+
+    # ── drag & drop ───────────────────────────────────────────────────────────
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls:
+            path = urls[0].toLocalFile()
+            if os.path.isfile(path):
+                self.file_dropped.emit(path)
+        event.acceptProposedAction()
+
+    # ── Ctrl+scroll → zoom ────────────────────────────────────────────────────
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self._panel._handle_zoom_wheel(event)
+            event.accept()
+        else:
+            super().wheelEvent(event)
+
+    # ── Ctrl+left-drag → pan ──────────────────────────────────────────────────
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and
+                event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self._panning    = True
+            self._pan_start  = event.globalPosition().toPoint()
+            s = self._panel._scroll
+            self._pan_scroll = (
+                s.horizontalScrollBar().value(),
+                s.verticalScrollBar().value(),
+            )
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._panning:
+            d = event.globalPosition().toPoint() - self._pan_start
+            s = self._panel._scroll
+            s.horizontalScrollBar().setValue(self._pan_scroll[0] - d.x())
+            s.verticalScrollBar().setValue(self._pan_scroll[1] - d.y())
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._panning and event.button() == Qt.MouseButton.LeftButton:
+            self._panning = False
+            self.unsetCursor()
+        else:
+            super().mouseReleaseEvent(event)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+
 class VideoPanel(QWidget):
     play_clicked   = Signal(bool)      # True = Ctrl held
     file_dropped   = Signal(str, str)  # path, slot
     zoom_changed   = Signal(float)     # new zoom factor (for sync)
-    seek_requested = Signal(int)       # ms — user scrubbed this panel's timeline
+    seek_requested = Signal(int)       # ms
 
     def __init__(self, slot: str, parent=None):
         super().__init__(parent)
-        self.slot = slot
+        self.slot          = slot
         self._zoom         = 1.0
         self._loaded       = False
         self._duration     = 1
         self._user_seeking = False
-        self._panning      = False
-        self._pan_start    = None
-        self._pan_scroll   = (0, 0)
         self.setObjectName("panel")
         self.setAcceptDrops(True)
         self._setup_ui()
@@ -60,7 +148,6 @@ class VideoPanel(QWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
-        # title
         self._title = QLabel(f"{self.slot.capitalize()} — drop a video here")
         self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         f = QFont(); f.setBold(True)
@@ -68,26 +155,26 @@ class VideoPanel(QWidget):
         self._title.setStyleSheet("color:#aaa;")
         layout.addWidget(self._title)
 
-        # scroll area + video widget
+        # scroll area wraps the video widget (needed for zoom/pan)
         self._scroll = QScrollArea()
         self._scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._scroll.setWidgetResizable(False)
         self._scroll.setStyleSheet("background:#111; border:none;")
 
-        self._vw = QVideoWidget()
+        # _DroppableVideoWidget handles drops, zoom, and pan for the video area
+        self._vw = _DroppableVideoWidget(self)
         self._vw.setStyleSheet("background:#111;")
+        self._vw.file_dropped.connect(
+            lambda path: self.file_dropped.emit(path, self.slot)
+        )
         self._scroll.setWidget(self._vw)
         layout.addWidget(self._scroll, 1)
 
-        # allow children to accept drops so the event filter can intercept them
+        # event filter on scroll + viewport only (zoom on the border areas)
         self._scroll.setAcceptDrops(True)
         self._scroll.viewport().setAcceptDrops(True)
-        self._vw.setAcceptDrops(True)
-
-        # one event filter handles zoom, pan, and drag-drop for all children
         self._scroll.installEventFilter(self)
         self._scroll.viewport().installEventFilter(self)
-        self._vw.installEventFilter(self)
 
         # ── individual timeline ───────────────────────────────────────────────
         tl = QHBoxLayout()
@@ -128,7 +215,7 @@ class VideoPanel(QWidget):
         self._link_lbl.setStyleSheet("font-size:14px;")
 
         self._play_btn = QPushButton("▶")
-        self._play_btn.setFixedSize(34, 28)
+        self._play_btn.setFixedSize(38, 38)
         self._play_btn.setStyleSheet(_PLAY_BTN_LINKED)
         self._play_btn.setToolTip(
             "Play / Pause\n"
@@ -204,7 +291,7 @@ class VideoPanel(QWidget):
         self._play_btn.setStyleSheet(_PLAY_BTN_LINKED if linked else _PLAY_BTN_FREE)
         self._update_border(linked)
 
-    # ── timeline callbacks ────────────────────────────────────────────────────
+    # ── timeline ─────────────────────────────────────────────────────────────
     def _on_position_changed(self, ms: int):
         if self._user_seeking:
             return
@@ -221,8 +308,8 @@ class VideoPanel(QWidget):
     def _on_seek_move(self, value: int):
         ms = int(value * self._duration / 10000)
         self._pos_lbl.setText(self._fmt(ms))
-        self.player.setPosition(ms)       # seek this panel immediately
-        self.seek_requested.emit(ms)      # sync other panels
+        self.player.setPosition(ms)
+        self.seek_requested.emit(ms)
 
     def _on_seek_release(self):
         self._user_seeking = False
@@ -262,60 +349,6 @@ class VideoPanel(QWidget):
         new_sy = int(max(0, ry * new_h - ay))
         QTimer.singleShot(0, lambda: (hbar.setValue(new_sx), vbar.setValue(new_sy)))
 
-    # ── event filter: zoom, pan, drag-drop for scroll area children ───────────
-    def eventFilter(self, obj, event):
-        t = event.type()
-
-        # Ctrl+Scroll → zoom toward cursor
-        if t == QEvent.Type.Wheel:
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                self._handle_zoom_wheel(event)
-                return True
-
-        # Ctrl+Left-drag → pan
-        if t == QEvent.Type.MouseButtonPress:
-            if (event.button() == Qt.MouseButton.LeftButton and
-                    event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-                self._panning      = True
-                self._pan_start    = event.globalPosition().toPoint()
-                self._pan_scroll   = (
-                    self._scroll.horizontalScrollBar().value(),
-                    self._scroll.verticalScrollBar().value(),
-                )
-                self._scroll.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
-                return True
-
-        if t == QEvent.Type.MouseMove:
-            if self._panning:
-                delta = event.globalPosition().toPoint() - self._pan_start
-                self._scroll.horizontalScrollBar().setValue(
-                    self._pan_scroll[0] - delta.x()
-                )
-                self._scroll.verticalScrollBar().setValue(
-                    self._pan_scroll[1] - delta.y()
-                )
-                return True
-
-        if t == QEvent.Type.MouseButtonRelease:
-            if self._panning and event.button() == Qt.MouseButton.LeftButton:
-                self._panning = False
-                self._scroll.viewport().unsetCursor()
-                return True
-
-        # Drag & drop forwarded from child widgets
-        if t == QEvent.Type.DragEnter:
-            if event.mimeData().hasUrls() or event.mimeData().hasText():
-                event.acceptProposedAction()
-            return True
-        if t == QEvent.Type.DragMove:
-            event.acceptProposedAction()
-            return True
-        if t == QEvent.Type.Drop:
-            self._handle_drop(event)
-            return True
-
-        return super().eventFilter(obj, event)
-
     def _handle_zoom_wheel(self, event):
         delta    = event.angleDelta().y()
         step     = _ZOOM_STEP if delta > 0 else 1.0 / _ZOOM_STEP
@@ -329,6 +362,25 @@ class VideoPanel(QWidget):
 
         self._apply_zoom(new_zoom, anchor_vp=anchor)
         self.zoom_changed.emit(new_zoom)
+
+    # ── event filter: Ctrl+zoom for scroll border areas + drop fallback ───────
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t == QEvent.Type.Wheel:
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self._handle_zoom_wheel(event)
+                return True
+        if t == QEvent.Type.DragEnter:
+            if event.mimeData().hasUrls() or event.mimeData().hasText():
+                event.acceptProposedAction()
+            return True
+        if t == QEvent.Type.DragMove:
+            event.acceptProposedAction()
+            return True
+        if t == QEvent.Type.Drop:
+            self._handle_drop(event)
+            return True
+        return super().eventFilter(obj, event)
 
     def _handle_drop(self, event):
         urls = event.mimeData().urls()
@@ -354,9 +406,16 @@ class VideoPanel(QWidget):
         self._play_btn.setText("⏸" if playing else "▶")
 
     def _update_border(self, linked: bool):
-        color = "#3a3a3a" if linked else "#c07020"
+        color  = "#383838" if linked else "#c07020"
+        top    = "#4a90d9" if linked else "#c07020"
         self.setStyleSheet(
-            f"QWidget#panel{{background:#2a2a2a;border-radius:8px;border:2px solid {color};}}"
+            f"QWidget#panel{{"
+            f"background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
+            f"stop:0 #2d2d2d,stop:1 #242424);"
+            f"border-radius:10px;"
+            f"border:1.5px solid {color};"
+            f"border-top:2.5px solid {top};"
+            f"}}"
         )
 
     def _update_video_size_deferred(self):
@@ -372,7 +431,7 @@ class VideoPanel(QWidget):
         super().resizeEvent(event)
         QTimer.singleShot(0, self._update_video_size)
 
-    # ── panel-level drag & drop (for the panel's own border area) ────────────
+    # ── panel-border drag & drop fallback ─────────────────────────────────────
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() or event.mimeData().hasText():
             event.acceptProposedAction()

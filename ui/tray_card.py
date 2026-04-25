@@ -12,37 +12,37 @@ class TrayCard(QWidget):
         super().__init__(parent)
         self.path = path
         self._drag_start = None
-        self.setFixedSize(172, 122)
+        self.setFixedSize(176, 126)
         self._setup_ui()
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setSpacing(2)
+        layout.setContentsMargins(5, 5, 5, 5)
+        layout.setSpacing(4)
 
         self.thumb = QLabel()
-        self.thumb.setFixedSize(160, 90)
+        self.thumb.setFixedSize(162, 92)
         self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.thumb.setText("Loading…")
         self.thumb.setStyleSheet(
-            "background:#111; border-radius:4px; color:#666; font-size:11px;"
+            "background:#111; border-radius:6px; color:#555; font-size:11px;"
         )
         layout.addWidget(self.thumb)
 
         row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
+        row.setContentsMargins(2, 0, 2, 0)
 
         name = os.path.basename(self.path)
-        short = name if len(name) <= 18 else name[:15] + "…"
+        short = name if len(name) <= 20 else name[:17] + "…"
         lbl = QLabel(short)
         lbl.setToolTip(self.path)
-        lbl.setStyleSheet("color:#ccc; font-size:11px;")
+        lbl.setStyleSheet("color:#bbb; font-size:11px;")
 
         btn = QPushButton("✕")
-        btn.setFixedSize(18, 18)
+        btn.setFixedSize(16, 16)
         btn.setStyleSheet(
-            "QPushButton{color:#888;background:none;border:none;font-size:10px;}"
-            "QPushButton:hover{color:#f55;}"
+            "QPushButton{color:#666;background:none;border:none;font-size:10px;}"
+            "QPushButton:hover{color:#ff5555;}"
         )
         btn.clicked.connect(lambda: self.remove_requested.emit(self.path))
 
@@ -51,22 +51,28 @@ class TrayCard(QWidget):
         row.addWidget(btn)
         layout.addLayout(row)
 
-        self.setStyleSheet(
-            "TrayCard{background:#333;border-radius:6px;border:2px solid #444;}"
-            "TrayCard:hover{border-color:#5a9fd4;}"
-        )
+        self.setStyleSheet("""
+            TrayCard {
+                background: #2c2c2c;
+                border-radius: 8px;
+                border: 1.5px solid #404040;
+            }
+            TrayCard:hover {
+                background: #323232;
+                border-color: #4a90d9;
+            }
+        """)
 
     def set_thumbnail(self, pixmap: QPixmap):
         self.thumb.setText("")
-        self.thumb.setPixmap(
-            pixmap.scaled(
-                160, 90,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+        scaled = pixmap.scaled(
+            162, 92,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
+        self.thumb.setPixmap(scaled)
+        self.thumb.setStyleSheet("background:#111; border-radius:6px;")
 
-    # ── drag support ──────────────────────────────────────────────────────────
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._drag_start = event.position().toPoint()
